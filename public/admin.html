@@ -1,0 +1,325 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Admin &mdash; File Storage</title>
+  <link rel="stylesheet" href="/style.css" />
+</head>
+<body>
+
+  <!-- ── Login view ─────────────────────────────────────────────── -->
+  <div id="login-view" class="login-wrapper">
+    <div class="login-card">
+      <h1>&#128274; Admin Login</h1>
+      <p>Enter your password to access the admin panel.</p>
+      <div id="login-error" class="error-msg"></div>
+      <form id="login-form">
+        <div class="form-group">
+          <label for="password">Password</label>
+          <input id="password" type="password" class="form-input" autocomplete="current-password"
+                 placeholder="Enter password" required />
+        </div>
+        <button type="submit" class="btn btn-primary" id="login-btn">Sign in</button>
+      </form>
+    </div>
+  </div>
+
+  <!-- ── Admin panel view ───────────────────────────────────────── -->
+  <div id="admin-view" class="hidden">
+    <header class="site-header">
+      <h1>&#128228; <span>Admin Panel</span></h1>
+      <div style="display:flex;gap:0.5rem;align-items:center">
+        <a href="/" class="btn btn-ghost btn-sm">Public Page</a>
+        <button id="logout-btn" class="btn btn-ghost btn-sm">Logout</button>
+      </div>
+    </header>
+
+    <main class="container">
+
+      <!-- Upload zone -->
+      <div id="upload-zone" class="upload-zone" role="button" tabindex="0"
+           aria-label="Click or drag files to upload">
+        <div class="upload-icon">&#128228;</div>
+        <p><strong>Drag &amp; drop files here</strong></p>
+        <p>or tap/click to browse</p>
+        <p class="upload-hint">Any file type &middot; Up to 500 MB per file</p>
+        <input id="file-input" type="file" accept="*/*" multiple
+               style="position:absolute;inset:0;opacity:0;cursor:pointer;width:100%;height:100%;" />
+      </div>
+
+      <!-- Progress bar -->
+      <div id="progress-wrap" class="progress-wrap">
+        <div class="progress-info">
+          <span id="progress-filename" class="progress-filename"></span>
+          <span id="progress-pct" class="progress-pct">0%</span>
+        </div>
+        <div class="progress-bar">
+          <div id="progress-fill" class="progress-fill"></div>
+        </div>
+      </div>
+
+      <!-- File list -->
+      <div class="page-header">
+        <h2>Uploaded Files</h2>
+        <span id="file-count" style="font-size:0.85rem;color:var(--text-muted)"></span>
+      </div>
+
+      <div id="file-list" class="file-list">
+        <div class="empty-state">
+          <div class="empty-icon">&#128203;</div>
+          <p>Loading&hellip;</p>
+        </div>
+      </div>
+    </main>
+  </div>
+
+  <div id="toast-container"></div>
+
+  <script>
+    // ── Helpers ──────────────────────────────────────────────────────────
+    function escHtml(str) {
+      return str.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
+    }
+
+    function fileIcon(mime) {
+      if (!mime) return '&#128196;';
+      if (mime.startsWith('image/')) return '&#128444;';
+      if (mime.startsWith('video/')) return '&#127916;';
+      if (mime.startsWith('audio/')) return '&#127925;';
+      if (mime.includes('pdf')) return '&#128209;';
+      if (mime.includes('zip') || mime.includes('compressed') || mime.includes('tar')) return '&#128230;';
+      if (mime.includes('text') || mime.includes('javascript') || mime.includes('json')) return '&#128196;';
+      return '&#128196;';
+    }
+
+    function fmtSize(bytes) {
+      if (bytes < 1024) return bytes + ' B';
+      if (bytes < 1024 * 1024) return (bytes / 1024).toFixed(1) + ' KB';
+      if (bytes < 1024 * 1024 * 1024) return (bytes / 1024 / 1024).toFixed(1) + ' MB';
+      return (bytes / 1024 / 1024 / 1024).toFixed(2) + ' GB';
+    }
+
+    function fmtDate(iso) {
+      try {
+        return new Date(iso).toLocaleString(undefined, {
+          year: 'numeric', month: 'short', day: 'numeric',
+          hour: '2-digit', minute: '2-digit'
+        });
+      } catch { return iso; }
+    }
+
+    function showToast(msg, type = '') {
+      const el = document.createElement('div');
+      el.className = 'toast' + (type ? ' ' + type : '');
+      el.textContent = msg;
+      document.getElementById('toast-container').appendChild(el);
+      setTimeout(() => el.remove(), 3500);
+    }
+
+    // ── Auth state ───────────────────────────────────────────────────────
+    async function checkAuth() {
+      const res = await fetch('/api/me');
+      const { authenticated } = await res.json();
+      if (authenticated) showAdmin();
+    }
+
+    function showAdmin() {
+      document.getElementById('login-view').classList.add('hidden');
+      document.getElementById('admin-view').classList.remove('hidden');
+      loadFiles();
+    }
+
+    // ── Login form ───────────────────────────────────────────────────────
+    document.getElementById('login-form').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const btn = document.getElementById('login-btn');
+      const errEl = document.getElementById('login-error');
+      const password = document.getElementById('password').value;
+
+      btn.disabled = true;
+      btn.textContent = 'Signing in…';
+      errEl.style.display = 'none';
+
+      try {
+        const res = await fetch('/api/login', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ password }),
+        });
+        const data = await res.json();
+        if (res.ok && data.success) {
+          showAdmin();
+        } else {
+          errEl.textContent = data.error || 'Invalid password.';
+          errEl.style.display = 'block';
+        }
+      } catch {
+        errEl.textContent = 'Network error. Please try again.';
+        errEl.style.display = 'block';
+      } finally {
+        btn.disabled = false;
+        btn.textContent = 'Sign in';
+      }
+    });
+
+    // ── Logout ───────────────────────────────────────────────────────────
+    document.getElementById('logout-btn').addEventListener('click', async () => {
+      await fetch('/api/logout', { method: 'POST' });
+      document.getElementById('admin-view').classList.add('hidden');
+      document.getElementById('login-view').classList.remove('hidden');
+      document.getElementById('password').value = '';
+    });
+
+    // ── File list ────────────────────────────────────────────────────────
+    async function loadFiles() {
+      try {
+        const res = await fetch('/api/files');
+        if (!res.ok) throw new Error();
+        renderFiles(await res.json());
+      } catch {
+        document.getElementById('file-list').innerHTML =
+          '<div class="empty-state"><div class="empty-icon">&#9888;</div><p>Could not load files.</p></div>';
+      }
+    }
+
+    function renderFiles(files) {
+      const list = document.getElementById('file-list');
+      const count = document.getElementById('file-count');
+
+      if (!files.length) {
+        count.textContent = '';
+        list.innerHTML = '<div class="empty-state"><div class="empty-icon">&#128193;</div><p>No files yet. Upload something above.</p></div>';
+        return;
+      }
+
+      count.textContent = files.length + ' file' + (files.length !== 1 ? 's' : '');
+      list.innerHTML = files.map(f => `
+        <div class="file-card" id="file-${f.id}">
+          <div class="file-icon">${fileIcon(f.mime_type)}</div>
+          <div class="file-info">
+            <div class="file-name" title="${escHtml(f.original_filename)}">${escHtml(f.original_filename)}</div>
+            <div class="file-meta">${fmtSize(f.file_size)} &middot; ${fmtDate(f.upload_date)}</div>
+          </div>
+          <div class="file-actions" style="display:flex;gap:0.4rem">
+            <a href="/download/${f.id}" class="btn btn-ghost btn-sm" download title="Download">&#8681;</a>
+            <button class="btn btn-danger btn-sm" onclick="deleteFile(${f.id})" title="Delete">&#128465;</button>
+          </div>
+        </div>
+      `).join('');
+    }
+
+    async function deleteFile(id) {
+      if (!confirm('Permanently delete this file?')) return;
+      try {
+        const res = await fetch('/api/files/' + id, { method: 'DELETE' });
+        if (!res.ok) throw new Error();
+        document.getElementById('file-' + id)?.remove();
+        showToast('File deleted.', 'success');
+        // Update count
+        const remaining = document.querySelectorAll('.file-card').length;
+        if (remaining === 0) {
+          document.getElementById('file-list').innerHTML =
+            '<div class="empty-state"><div class="empty-icon">&#128193;</div><p>No files yet. Upload something above.</p></div>';
+          document.getElementById('file-count').textContent = '';
+        } else {
+          document.getElementById('file-count').textContent =
+            remaining + ' file' + (remaining !== 1 ? 's' : '');
+        }
+      } catch {
+        showToast('Delete failed. Please try again.', 'error');
+      }
+    }
+
+    // ── Upload ───────────────────────────────────────────────────────────
+    const zone = document.getElementById('upload-zone');
+    const fileInput = document.getElementById('file-input');
+    const progressWrap = document.getElementById('progress-wrap');
+    const progressFill = document.getElementById('progress-fill');
+    const progressPct = document.getElementById('progress-pct');
+    const progressFilename = document.getElementById('progress-filename');
+
+    // Drag-and-drop
+    zone.addEventListener('dragover', (e) => { e.preventDefault(); zone.classList.add('drag-over'); });
+    zone.addEventListener('dragleave', () => zone.classList.remove('drag-over'));
+    zone.addEventListener('drop', (e) => {
+      e.preventDefault();
+      zone.classList.remove('drag-over');
+      const files = e.dataTransfer?.files;
+      if (files && files.length) uploadFiles(files);
+    });
+
+    fileInput.addEventListener('change', () => {
+      if (fileInput.files.length) uploadFiles(fileInput.files);
+      fileInput.value = '';
+    });
+
+    // Keyboard accessibility for zone
+    zone.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' || e.key === ' ') fileInput.click();
+    });
+
+    async function uploadFiles(fileList) {
+      for (const file of fileList) {
+        await uploadSingle(file);
+      }
+      loadFiles();
+    }
+
+    function uploadSingle(file) {
+      return new Promise((resolve) => {
+        const formData = new FormData();
+        formData.append('file', file);
+
+        progressFilename.textContent = file.name;
+        setProgress(0);
+        progressWrap.classList.add('visible');
+
+        const xhr = new XMLHttpRequest();
+        xhr.open('POST', '/api/upload');
+
+        xhr.upload.addEventListener('progress', (e) => {
+          if (e.lengthComputable) setProgress(Math.round((e.loaded / e.total) * 100));
+        });
+
+        xhr.addEventListener('load', () => {
+          setProgress(100);
+          setTimeout(() => {
+            progressWrap.classList.remove('visible');
+            setProgress(0);
+          }, 600);
+
+          if (xhr.status === 200) {
+            showToast(file.name + ' uploaded.', 'success');
+          } else {
+            try {
+              const err = JSON.parse(xhr.responseText);
+              showToast('Upload failed: ' + (err.error || 'Unknown error'), 'error');
+            } catch {
+              showToast('Upload failed.', 'error');
+            }
+          }
+          resolve();
+        });
+
+        xhr.addEventListener('error', () => {
+          progressWrap.classList.remove('visible');
+          setProgress(0);
+          showToast('Upload failed: network error.', 'error');
+          resolve();
+        });
+
+        xhr.send(formData);
+      });
+    }
+
+    function setProgress(pct) {
+      progressFill.style.width = pct + '%';
+      progressPct.textContent = pct + '%';
+    }
+
+    // ── Init ─────────────────────────────────────────────────────────────
+    checkAuth();
+  </script>
+</body>
+</html>
